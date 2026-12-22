@@ -42,6 +42,7 @@ struct KalmanFilter {
   float P;  // incertitude courante
   float Q;  // bruit du processus
   float R;  // bruit de mesure
+  bool  initialise;  // false tant qu'aucune mesure n'a été reçue
 };
 
 // ─── Objets capteurs ──────────────────────────────────────────────
@@ -55,6 +56,7 @@ float    bme_temp, bme_hum, bme_pression;
 float    aht_temp, aht_hum;
 uint16_t ens_eco2, ens_tvoc;
 uint8_t  ens_aqi;
+uint8_t  ens_statut = 3;  // 0 normal, 1 warm-up, 2 démarrage initial, 3 invalide
 bool     ens_pret = false;
 
 float fusionTemp = 0.0f;
@@ -66,8 +68,8 @@ uint8_t       page_actuelle    = 0;
 
 // Q faible = on fait confiance à la continuité
 // R BME280 < R AHT21 = BME280 plus fiable
-KalmanFilter kTemp = {0.0f, 1.0f, 0.01f, 0.5f};
-KalmanFilter kHumi = {0.0f, 1.0f, 0.01f, 0.5f};
+KalmanFilter kTemp = {0.0f, 1.0f, 0.01f, 0.5f, false};
+KalmanFilter kHumi = {0.0f, 1.0f, 0.01f, 0.5f, false};
 
 WiFiClientSecure secureClient;
 
@@ -140,7 +142,8 @@ void lire_aht21() {
 void lire_ens160() {
   ens160.setTempAndHum(bme_temp, bme_hum);
 
-  if (ens160.getENS160Status() == 0) {
+  ens_statut = ens160.getENS160Status();
+  if (ens_statut == 0) {
     ens_pret = true;
     ens_eco2 = ens160.getECO2();
     ens_tvoc = ens160.getTVOC();
@@ -155,6 +158,15 @@ void lire_ens160() {
 // ═════════════════════════════════════════════════════════════════
 
 float kalmanUpdate(KalmanFilter &kf, float mesure) {
+  // Première mesure : on part de cette valeur au lieu de 0, sinon la
+  // température envoyée après un démarrage est beaucoup trop basse.
+  if (!kf.initialise) {
+    kf.x = mesure;
+    kf.P = kf.R;  // incertitude de l'estimation = celle d'une seule mesure
+    kf.initialise = true;
+    return kf.x;
+  }
+
   kf.P = kf.P + kf.Q;
   float K = kf.P / (kf.P + kf.R);
   kf.x = kf.x + K * (mesure - kf.x);
@@ -261,6 +273,7 @@ void checkWiFi() {
   if (WiFi.status() == WL_CONNECTED) return;
   if (millis() - lastWifiRetry < WIFI_RETRY_INTERVAL) return;
   lastWifiRetry = millis();
+  Serial.println("[WiFi] deconnecte, nouvel essai");
   WiFi.disconnect();
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
@@ -270,12 +283,22 @@ void checkWiFi() {
 // ═════════════════════════════════════════════════════════════════
 
 void envoyerInfluxDB() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[InfluxDB] envoi ignore : WiFi deconnecte");
+    return;
+  }
 
   String lineProtocol = "meteo,location=salon ";
   lineProtocol += "temperature=" + String(fusionTemp, 2) + ",";
   lineProtocol += "humidite="    + String(fusionHumi, 2) + ",";
   lineProtocol += "pression="    + String(bme_pression, 2);
+
+  // Valeurs brutes, pour comparer chaque capteur au résultat du filtre.
+  // temperature_aht est envoyée SANS la correction de 2 °C.
+  lineProtocol += ",temperature_bme=" + String(bme_temp, 2);
+  lineProtocol += ",temperature_aht=" + String(aht_temp, 2);
+  lineProtocol += ",humidite_bme="    + String(bme_hum, 2);
+  lineProtocol += ",humidite_aht="    + String(aht_hum, 2);
 
   if (ens_pret) {
     lineProtocol += ",eco2=" + String(ens_eco2);
@@ -290,7 +313,13 @@ void envoyerInfluxDB() {
   http.begin(secureClient, url);
   http.addHeader("Authorization", "Token " + String(INFLUXDB_TOKEN));
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
-  http.POST(lineProtocol);
+  int code = http.POST(lineProtocol);
+
+  // 204 = succès ; code négatif = la connexion elle-même a échoué
+  Serial.printf("[InfluxDB] code %d%s | WiFi %d dBm | ENS160 statut %u\n",
+                code, code == 204 ? " OK" : " ERREUR", WiFi.RSSI(), ens_statut);
+  if (code < 0) Serial.println("[InfluxDB] " + HTTPClient::errorToString(code));
+
   http.end();
 }
 
@@ -299,6 +328,9 @@ void envoyerInfluxDB() {
 // ═════════════════════════════════════════════════════════════════
 
 void setup() {
+  Serial.begin(115200);
+  Serial.println("\n[Demarrage] Station Meteo");
+
   Wire.begin(21, 22);
   secureClient.setCACert(ISRG_ROOT_X1);
 
@@ -312,12 +344,14 @@ void setup() {
   ens160.setPWRMode(ENS160_STANDARD_MODE);
 
   connectWiFi();
+  Serial.println(WiFi.status() == WL_CONNECTED ? "[WiFi] connecte" : "[WiFi] echec, nouvel essai dans loop()");
 
   // Synchronisation NTP — obligatoire pour valider le certificat SSL
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   struct tm timeinfo;
   int retry = 0;
   while (!getLocalTime(&timeinfo) && retry < 10) { delay(1000); retry++; }
+  Serial.println(retry < 10 ? "[NTP] heure synchronisee" : "[NTP] echec");
 
   afficher_warmup();
   display.clearDisplay();
