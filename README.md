@@ -1,11 +1,22 @@
 # Station Météo ESP32 — Monitoring Environnemental Connecté
 
+> Version 1.1 — Phase 3 complétée
+
+**In short:** Connected indoor weather station built around an ESP32. It reads
+temperature, humidity, pressure and air quality from three I2C sensors, shows
+them on an OLED screen, and sends them to InfluxDB Cloud every 10 seconds over
+a certificate-validated HTTPS connection, with a live Grafana dashboard. It ran
+for 95 hours without a restart, with 99.97% of the expected data points received.
+
 ## Description
 
 Station météo intérieure connectée basée sur ESP32 — acquisition
-multi-capteurs (température, humidité, pression, CO2, qualité d'air)
+multi-capteurs (température, humidité, pression, eCO2, qualité d'air)
 avec affichage OLED local, transmission WiFi et dashboard cloud
 en temps réel via InfluxDB et Grafana.
+
+<!-- IMAGE À AJOUTER : images/montage.jpg (photo du montage) -->
+<!-- IMAGE À AJOUTER : images/dashboard.png (tableau de bord Grafana, 18 au 22 décembre) -->
 
 ## Objectifs
 
@@ -15,12 +26,15 @@ en temps réel via InfluxDB et Grafana.
 
 ## Matériel
 
-| Composant | Rôle | Statut |
-|-----------|------|--------|
-| ESP32 DOIT DevKit V1 | Microcontrôleur principal | ✅ Reçu |
-| BME280 | Température, humidité, pression | ✅ Reçu |
-| ENS160 + AHT21 (DKARDU) | CO2, TVOC, AQI + redondance | ✅ Reçu |
-| OLED 0.96" SSD1306 | Affichage local | ✅ Reçu |
+| Composant | Rôle | Interface |
+|-----------|------|-----------|
+| ESP32 DOIT DevKit V1 | Microcontrôleur principal | Maître I2C (SDA GPIO21, SCL GPIO22) |
+| BME280 | Température, humidité, pression | I2C — 0x76 |
+| ENS160 (module DKARDU) | eCO2, TVOC, AQI | I2C — 0x52 |
+| AHT21 (même module) | Température, humidité (redondance) | I2C — 0x38 |
+| OLED 0.96" SSD1306 | Affichage local | I2C — 0x3C |
+
+<!-- IMAGE À AJOUTER : images/schema_cablage.png (export Cirkit Designer) -->
 
 ## Phases du projet
 
@@ -55,9 +69,10 @@ en temps réel via InfluxDB et Grafana.
 
 - Connexion WiFi avec reconnexion automatique
 - Credentials sécurisés via `secrets.h` + `.gitignore`
-- Filtre de Kalman — fusion BME280 + AHT21 pour température et humidité
+- Moyenne BME280 + AHT21 lissée par un filtre de Kalman (température et humidité)
 - Correction de biais AHT21 : offset empirique de 2.0°C
-- Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol
+- Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol,
+  valeurs filtrées et valeurs brutes de chaque capteur
 - Certificat SSL validé — ISRG Root X1 (Let's Encrypt)
 - Dashboard Grafana Cloud : température, humidité, pression, eCO2, TVOC, AQI
 
@@ -66,6 +81,73 @@ en temps réel via InfluxDB et Grafana.
 - Deep Sleep 15-20 minutes (autonomie ~2 jours théoriques)
 - LED RGB + Buzzer + Alertes email
 - Boîtier 3D + PCB personnalisé
+- Choix de l'alimentation : voir [DECISION.md, section 7](DECISION.md#7-alimentation-phase-4--décision-en-attente)
+
+## Résultats
+
+### Fiabilité — essai du 18 au 22 décembre 2026
+
+| Mesure | Valeur |
+|--------|--------|
+| Durée sans redémarrage | 95 h (3 jours et 23 h) |
+| Points reçus | 34 056 sur environ 34 068 attendus (99,97 %) |
+| Intervalle médian entre deux points | 10,04 s |
+| Interruptions de plus de 30 s | 2 (110 s et 50 s, le 21 décembre), cause non identifiée |
+
+L'essai s'est terminé par un arrêt volontaire, pour installer la version
+suivante du code.
+
+### Biais de température de l'AHT21
+
+En comparant les deux capteurs côte à côte (environ 22 °C pour le BME280,
+24 °C pour l'AHT21), un écart constant d'environ 2 °C est apparu. Il est
+attribué à la chaleur de l'ENS160, situé sur le même module. Cet écart est
+soustrait avant le filtrage. Les valeurs brutes des deux capteurs sont
+enregistrées depuis le 22 décembre 2026 pour vérifier ce décalage dans le temps.
+
+<!-- GRAPHIQUE À AJOUTER après quelques jours : BME280, AHT21 corrigé et sortie du filtre -->
+
+### Observation : l'eCO2 n'est pas une mesure de CO2
+
+Le 21 décembre à 23 h 26, les TVOC sont passés de 70 à plus de 2 700 ppb en
+deux minutes, et l'eCO2 de 496 à 1 353 ppm en même temps. La source n'a pas été
+identifiée. Sur tout l'essai, les deux signaux sont fortement corrélés
+(r ≈ 0,90).
+
+L'ENS160 ne mesure pas le CO2 : il l'estime à partir des gaz qu'il détecte. Un
+eCO2 élevé ne prouve donc pas à lui seul qu'une pièce est occupée ou mal
+aérée. Pour mesurer le CO2 lui-même, il faudrait un capteur dédié.
+
+## Défis et solutions
+
+### 1. Température fausse au démarrage
+
+**Problème :** après chaque démarrage, la première température envoyée était
+d'environ 14 °C alors que la pièce était à 21 °C.
+
+**Cause :** l'estimation du filtre de Kalman partait de 0. Avec les paramètres
+choisis, le premier gain vaut K ≈ 0,67 : la première valeur envoyée n'était donc
+que 67 % de la vraie température.
+
+**Solution :** la première mesure sert maintenant d'estimation initiale.
+
+| Démarrage (22 décembre 2026) | 1er point | 2e | 3e | 4e |
+|------------------------------|-----------|----|----|----|
+| Avant, 13 h 03 | 14,30 °C | 19,63 °C | 20,66 °C | 21,04 °C |
+| Avant, 13 h 07 | 14,22 °C | 19,53 °C | 20,58 °C | 20,97 °C |
+| Après, 13 h 13 | 21,19 °C | 21,23 °C | 21,23 °C | 21,24 °C |
+
+<!-- IMAGE À AJOUTER : images/kalman_avant_apres.png (Grafana, 12 h 58 à 13 h 20) -->
+
+### 2. Certificat SSL refusé
+
+**Problème :** la connexion à InfluxDB échouait avec l'erreur -9984 (certificat
+non vérifié). Le serveur étant hébergé chez AWS, le certificat racine d'Amazon
+avait été supposé.
+
+**Solution :** relever la vraie chaîne de certificats du serveur. Elle remonte à
+ISRG Root X1 (Let's Encrypt), maintenant intégré au firmware. L'ESP32 vérifie
+ainsi l'identité du serveur avant de lui envoyer le jeton d'accès.
 
 ## Structure du dépôt
 
@@ -76,7 +158,7 @@ Station-meteo-ESP32/
 ├── .gitignore
 ├── phase1/
 │   ├── README.md
-│   ├── blink/
+│   ├── Blink/
 │   ├── Serial_Monitor/
 │   └── led_control/
 ├── phase2/
@@ -94,7 +176,9 @@ Station-meteo-ESP32/
 
 **Logiciels :** Arduino IDE 2.x · Git 2.47 · Pilote CP2102
 
-**Bibliothèques Arduino :** Adafruit BME280 · Adafruit SSD1306 · Adafruit GFX · DFRobot ENS160 · Adafruit AHTX0
+**Carte :** esp32 by Espressif Systems 3.3.8
+
+**Bibliothèques Arduino :** Adafruit BME280 2.3.0 · Adafruit SSD1306 2.5.17 · Adafruit GFX 1.12.6 · DFRobot ENS160 1.0.1 · Adafruit AHTX0 2.0.6
 
 **Services Cloud :** InfluxDB Cloud (time-series) · Grafana Cloud (dashboard)
 

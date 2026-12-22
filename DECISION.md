@@ -1,6 +1,6 @@
 # Décisions techniques — Station Météo ESP32
 
-> Version 1.4 — Phase 3 complétée
+> Version 1.5 — Phase 3 complétée, filtre corrigé et mieux décrit
 
 Ce document retrace toutes les options évaluées et les décisions
 prises pour le choix des capteurs et l'architecture du projet.
@@ -171,23 +171,30 @@ Options à évaluer en Phase 4 après mesure de la consommation réelle :
 
 ---
 
-## 9. Fusion de données — BME280 et AHT21
+## 9. Combinaison et filtrage — BME280 et AHT21
 
 ### Décision
 
-Méthode retenue : **Filtre de Kalman simplifié**
+Méthode retenue : **moyenne des deux capteurs, puis filtre de Kalman à une
+dimension**
 
 ### Justification
 
 | Méthode | Complexité | Précision | Décision |
 |---------|------------|-----------|----------|
-| Moyenne simple | Faible | Moyenne | ❌ Écarté |
-| Moyenne pondérée | Faible | Bonne | ❌ Écarté |
-| Filtre de Kalman | Moyenne | Optimale | ✅ Choisi |
+| Moyenne simple seule | Faible | Moyenne (aucun lissage) | ❌ Écarté |
+| Moyenne + filtre de Kalman 1D | Moyenne | Bonne | ✅ Choisi |
+| Kalman avec un R par capteur | Plus élevée | Meilleure si les R sont mesurés | 🔒 À évaluer |
 
-Le filtre de Kalman est la méthode standard en instrumentation
-professionnelle. Il combine les mesures en tenant compte de
-l'incertitude de chaque capteur, produisant une estimation optimale.
+Le code calcule d'abord la moyenne du BME280 et de l'AHT21 corrigé, puis
+passe cette moyenne dans un seul filtre de Kalman, qui réduit le bruit.
+
+**Limite connue :** les deux capteurs ont le même poids. Le filtre ne tient
+pas compte de l'incertitude propre à chacun ; ce n'est donc pas une fusion
+pondérée. Les versions 1.4 et antérieures de ce document l'affirmaient à tort.
+
+Une vraie fusion demanderait un R par capteur, mesuré à partir des valeurs
+brutes enregistrées depuis le 22 décembre 2026.
 
 ### Paramètres retenus
 
@@ -195,6 +202,16 @@ l'incertitude de chaque capteur, produisant une estimation optimale.
 |-----------|--------|---------------|
 | Q | 0.01 | Bruit de processus faible — valeurs stables |
 | R | 0.5 | Bruit de mesure — confiance modérée |
+
+### Initialisation du filtre
+
+| Option | Effet au démarrage | Décision |
+|--------|--------------------|----------|
+| x = 0, P = 1 | Premier point à environ 67 % de la vraie valeur (≈ 14 °C au lieu de 21 °C) | ❌ Abandonné |
+| x = première mesure, P = R | Premier point correct | ✅ Choisi |
+
+P = R, car après une seule mesure, l'incertitude de l'estimation est celle
+de cette mesure. Correction vérifiée sur la station le 22 décembre 2026.
 
 ### Correction de biais AHT21
 
@@ -205,6 +222,8 @@ empirique de **2.0°C** est soustrait avant le filtre de Kalman.
 Cette séparation est intentionnelle : le biais est une erreur
 systématique (toujours même direction, même amplitude) — le filtre
 de Kalman gère le bruit aléatoire résiduel.
+
+L'offset de 2.0°C sera réévalué avec plusieurs jours de valeurs brutes.
 
 ---
 
@@ -231,6 +250,7 @@ Compatible nativement avec InfluxDB via requêtes Flux.
 | Paramètre | Valeur | Justification |
 |-----------|--------|---------------|
 | Intervalle envoi | 10 secondes | Granularité fine pour Phase 3 |
+| Valeurs brutes | `temperature_bme`, `temperature_aht`, `humidite_bme`, `humidite_aht` | Comparer chaque capteur au résultat du filtre (AHT21 sans correction) |
 | Protocole | HTTP line protocol | Simple, pas de bibliothèque externe |
 | SSL | `setCACert()` ISRG Root X1 | Certificat Let's Encrypt validé ✅ |
 

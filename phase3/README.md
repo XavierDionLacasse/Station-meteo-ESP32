@@ -5,7 +5,7 @@
 ## Objectifs
 
 - Connecter l'ESP32 au réseau WiFi avec reconnexion automatique
-- Implémenter la fusion de données BME280 + AHT21 via filtre de Kalman
+- Combiner BME280 + AHT21 et lisser le résultat par un filtre de Kalman
 - Envoyer les données vers InfluxDB Cloud avec SSL validé
 - Visualiser les données en temps réel sur Grafana Cloud
 
@@ -17,10 +17,11 @@
 - Reconnexion automatique toutes les 30 secondes si déconnecté
 - Credentials sécurisés dans `secrets.h` (exclu du dépôt via `.gitignore`)
 
-### Fusion de données — Filtre de Kalman
+### Combinaison des capteurs — Filtre de Kalman
 
 - Correction de biais AHT21 : offset empirique de 2.0°C (chaleur ENS160)
-- Filtre de Kalman simplifié fusionnant BME280 + AHT21
+- Moyenne BME280 + AHT21, lissée par un filtre de Kalman à une dimension
+- Filtre initialisé avec la première mesure
 
 ### InfluxDB Cloud
 
@@ -29,12 +30,19 @@
 - Synchronisation NTP au démarrage pour validation du certificat
 - Measurement : `meteo`, tag : `location=salon`
 - Fields : `temperature`, `humidite`, `pression`, `eco2`, `tvoc`, `aqi`
+- Fields bruts : `temperature_bme`, `temperature_aht` (sans correction),
+  `humidite_bme`, `humidite_aht`
+
+### Diagnostic série (115200 bauds)
+
+- État du WiFi et de la synchronisation NTP au démarrage
+- À chaque envoi : code HTTP (204 = succès), signal WiFi, statut de l'ENS160
 
 ### Grafana Cloud
 
 - Dashboard **Station Météo ESP32** avec 6 panels :
-  - Température (°C) — valeur fusionnée Kalman
-  - Humidité (%) — valeur fusionnée Kalman
+  - Température (°C) — moyenne filtrée
+  - Humidité (%) — moyenne filtrée
   - Pression (hPa)
   - eCO2 (ppm)
   - TVOC (ppb)
@@ -58,4 +66,4 @@ Voir [DECISION.md](../DECISION.md) — sections 9, 10, 11.
 
 ## Prochaine étape
 
-[Phase 4](../phase4/) — Batterie + Deep Sleep + LED RGB + Buzzer + Alertes email + Boîtier 3D + PCB
+[Phase 4](../DECISION.md#7-alimentation-phase-4--décision-en-attente) — Batterie + Deep Sleep + LED RGB + Buzzer + Alertes email + Boîtier 3D + PCB
