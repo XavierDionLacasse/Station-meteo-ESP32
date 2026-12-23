@@ -15,8 +15,12 @@
 unsigned long lastWifiRetry = 0;
 
 // ─── InfluxDB ─────────────────────────────────────────────────────
-#define INFLUXDB_INTERVAL 10000
-unsigned long dernierEnvoi = 0;
+#define MESURE_INTERVALLE 10000  // une mesure à envoyer toutes les 10 s
+#define ESSAI_INTERVALLE  30000  // attente après un envoi raté
+#define TAILLE_FILE       720    // 720 mesures x 10 s = 2 h de coupure
+#define TAILLE_LOT        30     // mesures par requête HTTP
+#define TLS_TIMEOUT_S     10     // 120 s par défaut : bloquerait les mesures
+unsigned long derniereMesure = 0;
 
 // ─── Configuration OLED ───────────────────────────────────────────
 #define SCREEN_WIDTH    128
@@ -45,6 +49,31 @@ struct KalmanFilter {
   bool  initialise;  // false tant qu'aucune mesure n'a été reçue
 };
 
+// ─── File d'attente des mesures ───────────────────────────────────
+// Chaque mesure passe par cette file et n'en sort qu'après un envoi réussi.
+struct Mesure {
+  uint32_t t;            // heure Unix en secondes, 0 = heure inconnue
+  float    temp, hum, pression;
+  float    tempBme, tempAht, humBme, humAht;
+  uint16_t eco2, tvoc;
+  uint8_t  aqi;
+  bool     ensPret;
+  bool     wifiConnecte;
+  int8_t   rssi;         // force du WiFi en dBm
+  int16_t  codeEchec;    // code du dernier envoi raté, 0 = aucun
+  uint32_t echecs;       // envois ratés depuis le démarrage
+  uint32_t uptime;       // secondes depuis le démarrage
+};
+
+Mesure   fileMesures[TAILLE_FILE];
+uint16_t fileDebut = 0;  // position de la plus ancienne mesure
+uint16_t fileNb    = 0;  // nombre de mesures en attente
+
+uint32_t      nbEchecs         = 0;
+int16_t       dernierCodeEchec = 0;
+bool          attendreEssai    = false;
+unsigned long dernierEchec     = 0;
+
 // ─── Objets capteurs ──────────────────────────────────────────────
 Adafruit_BME280    bme;
 Adafruit_AHTX0     aht;
@@ -67,7 +96,7 @@ unsigned long derniere_page    = 0;
 uint8_t       page_actuelle    = 0;
 
 // Q faible = on fait confiance à la continuité
-// R BME280 < R AHT21 = BME280 plus fiable
+// Un seul R : le filtre lisse la moyenne des deux capteurs
 KalmanFilter kTemp = {0.0f, 1.0f, 0.01f, 0.5f, false};
 KalmanFilter kHumi = {0.0f, 1.0f, 0.01f, 0.5f, false};
 
@@ -158,6 +187,9 @@ void lire_ens160() {
 // ═════════════════════════════════════════════════════════════════
 
 float kalmanUpdate(KalmanFilter &kf, float mesure) {
+  // Lecture ratée : une seule valeur NaN bloquerait le filtre à NaN
+  if (isnan(mesure)) return kf.x;
+
   // Première mesure : on part de cette valeur au lieu de 0, sinon la
   // température envoyée après un démarrage est beaucoup trop basse.
   if (!kf.initialise) {
@@ -282,28 +314,104 @@ void checkWiFi() {
 // INFLUXDB
 // ═════════════════════════════════════════════════════════════════
 
-void envoyerInfluxDB() {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[InfluxDB] envoi ignore : WiFi deconnecte");
-    return;
+uint32_t heureUnix() {
+  time_t t = time(nullptr);
+  return t > 1700000000 ? (uint32_t)t : 0;  // avant la synchro NTP, l'horloge part de 1970
+}
+
+// Ajoute la mesure courante à la file. Si la file est pleine, la plus
+// ancienne est remplacée.
+void ajouterMesure() {
+  Mesure m;
+  m.t            = heureUnix();
+  m.temp         = fusionTemp;
+  m.hum          = fusionHumi;
+  m.pression     = bme_pression;
+  m.tempBme      = bme_temp;
+  m.tempAht      = aht_temp;
+  m.humBme       = bme_hum;
+  m.humAht       = aht_hum;
+  m.eco2         = ens_eco2;
+  m.tvoc         = ens_tvoc;
+  m.aqi          = ens_aqi;
+  m.ensPret      = ens_pret;
+  m.wifiConnecte = WiFi.status() == WL_CONNECTED;
+  m.rssi         = m.wifiConnecte ? WiFi.RSSI() : 0;
+  m.codeEchec    = dernierCodeEchec;
+  m.echecs       = nbEchecs;
+  m.uptime       = millis() / 1000;
+
+  if (fileNb > 0) {
+    Mesure &derniere = fileMesures[(fileDebut + fileNb - 1) % TAILLE_FILE];
+    // Sans heure, InfluxDB daterait la mesure à son arrivée : on ne garde
+    // donc que la plus récente.
+    if (derniere.t == 0) {
+      derniere = m;
+      return;
+    }
   }
 
-  String lineProtocol = "meteo,location=salon ";
-  lineProtocol += "temperature=" + String(fusionTemp, 2) + ",";
-  lineProtocol += "humidite="    + String(fusionHumi, 2) + ",";
-  lineProtocol += "pression="    + String(bme_pression, 2);
+  if (fileNb == TAILLE_FILE) {
+    fileDebut = (fileDebut + 1) % TAILLE_FILE;
+    fileNb--;
+  }
+  fileMesures[(fileDebut + fileNb) % TAILLE_FILE] = m;
+  fileNb++;
+
+  if (fileNb > 1) Serial.printf("[File] %u mesures en attente\n", fileNb);
+}
+
+void retirerMesures(uint16_t n) {
+  fileDebut = (fileDebut + n) % TAILLE_FILE;
+  fileNb   -= n;
+}
+
+// Une valeur NaN ferait refuser la ligne par InfluxDB : on omet le champ.
+void ajouterChamp(String &ligne, const char* nom, float valeur) {
+  if (isnan(valeur)) return;
+  ligne += "," + String(nom) + "=" + String(valeur, 2);
+}
+
+String ligneInflux(const Mesure &m) {
+  String l = "meteo,location=salon uptime=" + String(m.uptime);
+  l += ",wifi_connecte=" + String(m.wifiConnecte ? 1 : 0);
+  l += ",echecs_envoi="  + String(m.echecs);
+  l += ",code_echec="    + String(m.codeEchec);
+  if (m.wifiConnecte) l += ",wifi_rssi=" + String(m.rssi);
+
+  ajouterChamp(l, "temperature", m.temp);
+  ajouterChamp(l, "humidite",    m.hum);
+  ajouterChamp(l, "pression",    m.pression);
 
   // Valeurs brutes, pour comparer chaque capteur au résultat du filtre.
   // temperature_aht est envoyée SANS la correction de 2 °C.
-  lineProtocol += ",temperature_bme=" + String(bme_temp, 2);
-  lineProtocol += ",temperature_aht=" + String(aht_temp, 2);
-  lineProtocol += ",humidite_bme="    + String(bme_hum, 2);
-  lineProtocol += ",humidite_aht="    + String(aht_hum, 2);
+  ajouterChamp(l, "temperature_bme", m.tempBme);
+  ajouterChamp(l, "temperature_aht", m.tempAht);
+  ajouterChamp(l, "humidite_bme",    m.humBme);
+  ajouterChamp(l, "humidite_aht",    m.humAht);
 
-  if (ens_pret) {
-    lineProtocol += ",eco2=" + String(ens_eco2);
-    lineProtocol += ",tvoc=" + String(ens_tvoc);
-    lineProtocol += ",aqi="  + String(ens_aqi);
+  if (m.ensPret) {
+    l += ",eco2=" + String(m.eco2);
+    l += ",tvoc=" + String(m.tvoc);
+    l += ",aqi="  + String(m.aqi);
+  }
+
+  if (m.t != 0) l += " " + String(m.t);
+  return l;
+}
+
+// Envoie les plus anciennes mesures de la file, TAILLE_LOT au maximum.
+// Renvoyer un point déjà reçu est sans danger : InfluxDB remplace un point
+// qui a la même heure et le même tag, il ne crée pas de doublon.
+void envoyerFile() {
+  if (fileNb == 0 || WiFi.status() != WL_CONNECTED) return;
+  if (attendreEssai && millis() - dernierEchec < ESSAI_INTERVALLE) return;
+
+  uint16_t n = min((int)fileNb, TAILLE_LOT);
+  String lot;
+  lot.reserve(n * 320);
+  for (uint16_t i = 0; i < n; i++) {
+    lot += ligneInflux(fileMesures[(fileDebut + i) % TAILLE_FILE]) + "\n";
   }
 
   HTTPClient http;
@@ -313,14 +421,28 @@ void envoyerInfluxDB() {
   http.begin(secureClient, url);
   http.addHeader("Authorization", "Token " + String(INFLUXDB_TOKEN));
   http.addHeader("Content-Type", "text/plain; charset=utf-8");
-  int code = http.POST(lineProtocol);
+  int code = http.POST(lot);
+  http.end();
 
   // 204 = succès ; code négatif = la connexion elle-même a échoué
-  Serial.printf("[InfluxDB] code %d%s | WiFi %d dBm | ENS160 statut %u\n",
-                code, code == 204 ? " OK" : " ERREUR", WiFi.RSSI(), ens_statut);
-  if (code < 0) Serial.println("[InfluxDB] " + HTTPClient::errorToString(code));
+  Serial.printf("[InfluxDB] code %d%s | %u mesure(s) | WiFi %d dBm | ENS160 statut %u\n",
+                code, code == 204 ? " OK" : " ERREUR", n, WiFi.RSSI(), ens_statut);
 
-  http.end();
+  if (code == 204) {
+    retirerMesures(n);
+    attendreEssai = false;
+    return;
+  }
+
+  if (code < 0) Serial.println("[InfluxDB] " + HTTPClient::errorToString(code));
+  nbEchecs++;
+  dernierCodeEchec = code;
+  attendreEssai    = true;
+  dernierEchec     = millis();
+
+  // 400 et 422 : données refusées. Les renvoyer échouerait toujours et
+  // bloquerait la file, donc on abandonne ce lot.
+  if (code == 400 || code == 422) retirerMesures(n);
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -333,6 +455,7 @@ void setup() {
 
   Wire.begin(21, 22);
   secureClient.setCACert(ISRG_ROOT_X1);
+  secureClient.setHandshakeTimeout(TLS_TIMEOUT_S);
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) while (1);
   display.clearDisplay();
@@ -375,10 +498,12 @@ void loop() {
     fusionCapteurs(bme_temp, bme_hum, aht_temp, aht_hum);
   }
 
-  if (maintenant - dernierEnvoi >= INFLUXDB_INTERVAL) {
-    dernierEnvoi = maintenant;
-    envoyerInfluxDB();
+  if (maintenant - derniereMesure >= MESURE_INTERVALLE) {
+    derniereMesure = maintenant;
+    ajouterMesure();
   }
+
+  envoyerFile();
 
   gerer_pages_oled();
 }
