@@ -1,21 +1,21 @@
 # Phase 2 — Intégration Capteurs + OLED
 
-> Statut : ✅ Complétée | Version 1.1
+> Statut : ✅ Complétée | Version 1.2
 
 ## Description
 Lecture des données environnementales via les capteurs BME280 et ENS160+AHT21,
 affichage sur écran OLED SSD1306, communication via protocole I2C.
 
 ## Matériel
-| Composant | Rôle | Statut |
-|-----------|------|--------|
-| ESP32 DOIT DevKit V1 | Microcontrôleur principal | ✅ Reçu |
-| BME280 | Température, humidité, pression | ✅ Reçu |
-| ENS160 + AHT21 (DKARDU) | CO2, TVOC, AQI + redondance | ✅ Reçu |
-| OLED 0.96" SSD1306 | Affichage local | ✅ Reçu |
+| Composant | Rôle |
+|-----------|------|
+| ESP32 DOIT DevKit V1 | Microcontrôleur principal |
+| BME280 | Température, humidité, pression |
+| ENS160 + AHT21 (DKARDU) | eCO2, TVOC, AQI + redondance |
+| OLED 0.96" SSD1306 | Affichage local |
 
 ## Schéma de câblage
-Schéma réalisé dans Cirkit Designer — photo à ajouter lors de la validation matérielle.
+![Schéma de câblage réalisé dans Cirkit Designer](../images/stationmeteo.png)
 
 ### Connexions I2C
 | Composant | SDA | SCL | VCC | GND |
@@ -45,7 +45,7 @@ Schéma réalisé dans Cirkit Designer — photo à ajouter lors de la validatio
 | Capteur | Adresse détectée | Valeurs réalistes |
 |---------|-----------------|-------------------|
 | BME280 | ✅ 0x76 | ✅ ~22°C, ~50% RH, ~997 hPa |
-| ENS160 | ✅ 0x52 | ✅ Calibration initiale en cours |
+| ENS160 | ✅ 0x52 | ✅ Calibration initiale complétée |
 | AHT21 | ✅ 0x38 | ✅ ~24°C, ~48% RH |
 | OLED | ✅ 0x3C | ✅ Pages défilantes fonctionnelles |
 

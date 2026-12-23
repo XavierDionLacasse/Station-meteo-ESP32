@@ -60,7 +60,6 @@
 
 ## Structure des fichiers
 
-<pre>
 ```
 phase3/
 └── station_meteo/
@@ -68,7 +67,6 @@ phase3/
     ├── secrets.h           — credentials (non versionné)
     └── secrets.h.example   — template vide (versionné)
 ```
-</pre>
 
 ## Décisions techniques
 

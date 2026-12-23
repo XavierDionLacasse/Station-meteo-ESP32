@@ -20,6 +20,6 @@ sans aucun composant externe — uniquement la carte et le câble USB.
 
 | Programme | Description | Concepts clés |
 |-----------|-------------|---------------|
-| blink | LED clignote 3x rapidement puis longue pause | `setup()`, `loop()`, `digitalWrite()`, `delay()`, boucle `for` |
+| Blink | LED clignote 3x rapidement puis longue pause | `setup()`, `loop()`, `digitalWrite()`, `delay()`, boucle `for` |
 | Serial_Monitor | Compteur qui s'incrémente chaque seconde | `Serial.begin()`, `Serial.print()`, variables globales |
 | led_control | Contrôle ON/OFF de la LED via Serial Monitor | `Serial.available()`, `Serial.readStringUntil()`, `if/else` |

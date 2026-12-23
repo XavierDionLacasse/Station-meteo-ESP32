@@ -27,7 +27,7 @@ en temps réel via InfluxDB et Grafana.
 
 - Concevoir un système embarqué de monitoring environnemental
 - Implémenter une architecture IoT complète de bout en bout
-- Appliquer des techniques de fusion et redondance de capteurs
+- Combiner des capteurs redondants et filtrer leurs mesures
 
 ## Matériel
 
@@ -42,55 +42,6 @@ en temps réel via InfluxDB et Grafana.
 ![Schéma de câblage : BME280, ENS160 + AHT21 et OLED reliés en I2C à l'ESP32](images/stationmeteo.png)
 
 *Bleu foncé : 3,3 V — violet : GND — bleu : SCL (GPIO22) — jaune : SDA (GPIO21)*
-
-## Phases du projet
-
-| Phase | Description | Statut |
-|-------|-------------|--------|
-| Phase 1 | Prise en main ESP32 | ✅ Complétée |
-| Phase 2 | Intégration capteurs + OLED | ✅ Complétée |
-| Phase 3 | WiFi + InfluxDB + Grafana Cloud | ✅ Complétée |
-| Phase 4 | Batterie + Deep Sleep + Alertes + Boîtier | 🔒 À venir |
-
-## Progression détaillée
-
-### ✅ Phase 1 — Prise en main ESP32
-
-- Clignotement LED intégrée (`blink`)
-- Communication Serial Monitor (`Serial_Monitor`, `led_control`)
-- Git + GitHub configurés avec SSH
-- Release v1.0 publiée
-
-### ✅ Phase 2 — Intégration capteurs + OLED
-
-- Schéma de câblage réalisé dans Cirkit Designer
-- Code complet écrit et pushé (`station_meteo.ino`)
-  - BME280 : température, humidité, pression
-  - AHT21 : température, humidité (redondance + validation croisée)
-  - ENS160 : eCO2, TVOC, AQI avec compensation BME280
-  - OLED : 3 pages défilantes + barre de warm-up au démarrage
-- Tous les capteurs reçus, soudés et testés
-- Calibration initiale ENS160 complétée
-
-### ✅ Phase 3 — WiFi + InfluxDB + Grafana Cloud
-
-- Connexion WiFi avec reconnexion automatique
-- Credentials sécurisés via `secrets.h` + `.gitignore`
-- Moyenne BME280 + AHT21 lissée par un filtre de Kalman (température et humidité)
-- Correction de biais AHT21 : offset empirique de 2.0°C
-- Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol,
-  valeurs filtrées et valeurs brutes de chaque capteur
-- File d'attente de 2 heures pour ne pas perdre de mesures pendant une coupure
-- Fonctionnement maintenu si un capteur est absent ou en panne
-- Certificat SSL validé — ISRG Root X1 (Let's Encrypt)
-- Dashboard Grafana Cloud : température, humidité, pression, eCO2, TVOC, AQI
-
-### 🔒 Phase 4 — Batterie + Deep Sleep + Alertes + Boîtier
-
-- Deep Sleep 15-20 minutes (autonomie ~2 jours théoriques)
-- LED RGB + Buzzer + Alertes email
-- Boîtier 3D + PCB personnalisé
-- Choix de l'alimentation : voir [DECISION.md, section 7](DECISION.md#7-alimentation-phase-4--décision-en-attente)
 
 ## Résultats
 
@@ -203,6 +154,71 @@ les trois autres modules ont aussitôt répondu.
 envoyer les mesures de l'AHT21 et de l'ENS160, sans aucune pression. Appliquées
 aux 34 018 mesures exportées de l'essai de décembre, les limites choisies n'en
 auraient refusé aucune.
+
+## Phases du projet
+
+| Phase | Description | Statut |
+|-------|-------------|--------|
+| Phase 1 | Prise en main ESP32 | ✅ Complétée |
+| Phase 2 | Intégration capteurs + OLED | ✅ Complétée |
+| Phase 3 | WiFi + InfluxDB + Grafana Cloud | ✅ Complétée |
+| Phase 4 | Batterie + Deep Sleep + Alertes + Boîtier | 🔒 À venir |
+
+## Progression détaillée
+
+### ✅ Phase 1 — Prise en main ESP32
+
+- Clignotement LED intégrée (`blink`)
+- Communication Serial Monitor (`Serial_Monitor`, `led_control`)
+- Git + GitHub configurés avec SSH
+- Release v1.0 publiée
+
+### ✅ Phase 2 — Intégration capteurs + OLED
+
+- Schéma de câblage réalisé dans Cirkit Designer
+- Code complet écrit et pushé (`station_meteo.ino`)
+  - BME280 : température, humidité, pression
+  - AHT21 : température, humidité (redondance + validation croisée)
+  - ENS160 : eCO2, TVOC, AQI avec compensation BME280
+  - OLED : 3 pages défilantes + barre de warm-up au démarrage
+- Tous les capteurs reçus, soudés et testés
+- Calibration initiale ENS160 complétée
+
+### ✅ Phase 3 — WiFi + InfluxDB + Grafana Cloud
+
+- Connexion WiFi avec reconnexion automatique
+- Credentials sécurisés via `secrets.h` + `.gitignore`
+- Moyenne BME280 + AHT21 lissée par un filtre de Kalman (température et humidité)
+- Correction de biais AHT21 : offset empirique de 2.0°C
+- Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol,
+  valeurs filtrées et valeurs brutes de chaque capteur
+- File d'attente de 2 heures pour ne pas perdre de mesures pendant une coupure
+- Fonctionnement maintenu si un capteur est absent ou en panne
+- Certificat SSL validé — ISRG Root X1 (Let's Encrypt)
+- Dashboard Grafana Cloud : température, humidité, pression, eCO2, TVOC, AQI
+
+### 🔒 Phase 4 — Batterie + Deep Sleep + Alertes + Boîtier
+
+- Deep Sleep 15-20 minutes (autonomie ~2 jours théoriques)
+- LED RGB + Buzzer + Alertes email
+- Boîtier 3D + PCB personnalisé
+- Choix de l'alimentation : voir [DECISION.md, section 7](DECISION.md#7-alimentation-phase-4--décision-en-attente)
+
+## Installation
+
+1. Installer Arduino IDE 2.x et la carte **esp32 by Espressif Systems**.
+2. Installer les bibliothèques listées plus bas avec le gestionnaire de
+   bibliothèques.
+3. Câbler les modules selon le [schéma](#matériel).
+4. Créer un bucket et un jeton d'écriture dans InfluxDB Cloud.
+5. Dans `phase3/station_meteo/`, copier `secrets.h.example` sous le nom
+   `secrets.h`, puis y inscrire le WiFi, les accès InfluxDB et le certificat
+   ISRG Root X1.
+6. Ouvrir `station_meteo.ino`, choisir la carte **DOIT ESP32 DEVKIT V1** et
+   téléverser. Maintenir le bouton BOOT au besoin.
+7. Ouvrir le moniteur série à 115200 bauds : `code 204 OK` confirme l'envoi.
+
+`secrets.h` est exclu du dépôt et ne doit jamais être publié.
 
 ## Structure du dépôt
 
