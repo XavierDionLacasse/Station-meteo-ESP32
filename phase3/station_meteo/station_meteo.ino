@@ -31,6 +31,20 @@ unsigned long derniereMesure = 0;
 // ─── Configuration capteurs ───────────────────────────────────────
 #define BME280_ADDRESS  0x76
 #define ENS160_ADDRESS  0x52
+#define AHT21_ADDRESS   0x38
+
+// ─── Validation des mesures (station intérieure) ──────────────────
+// Hors de ces limites, la mesure vient d'un capteur en panne.
+#define TEMP_MIN  5.0f     // °C
+#define TEMP_MAX  50.0f
+#define HUM_MIN   5.0f     // %
+#define HUM_MAX   99.0f    // un capteur en panne reste souvent bloqué à 100 %
+#define PRES_MIN  870.0f   // hPa
+#define PRES_MAX  1085.0f
+#define ECO2_MIN  400      // ppm, minimum que l'ENS160 peut indiquer
+
+#define RECHERCHE_INTERVALLE 60000  // recherche d'un capteur absent
+#define INVALIDES_MAX        30     // lectures refusées avant de réinitialiser
 
 // ─── Constantes de temps ──────────────────────────────────────────
 #define WARMUP_DURATION_MS  180000
@@ -88,8 +102,18 @@ uint8_t  ens_aqi;
 uint8_t  ens_statut = 3;  // 0 normal, 1 warm-up, 2 démarrage initial, 3 invalide
 bool     ens_pret = false;
 
-float fusionTemp = 0.0f;
-float fusionHumi = 0.0f;
+// false = absent ou en panne : la station continue sans lui
+bool    bmePresent   = false;
+bool    ahtPresent   = false;
+bool    ensPresent   = false;
+bool    ecranPresent = false;
+uint8_t bmeInvalides = 0;  // lectures refusées de suite
+uint8_t ahtInvalides = 0;
+unsigned long derniereRecherche = 0;
+
+// NAN = aucune mesure valide
+float fusionTemp = NAN;
+float fusionHumi = NAN;
 
 unsigned long derniere_lecture = 0;
 unsigned long derniere_page    = 0;
@@ -106,15 +130,38 @@ WiFiClientSecure secureClient;
 // FONCTIONS UTILITAIRES
 // ═════════════════════════════════════════════════════════════════
 
-void erreur_fatale(const char* message) {
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 20);
-  display.println("ERREUR:");
-  display.println(message);
-  display.display();
-  while (1);
+// true si un module répond à cette adresse I2C
+bool moduleRepond(uint8_t adresse) {
+  Wire.beginTransmission(adresse);
+  return Wire.endTransmission() == 0;
+}
+
+// Configure l'écran au besoin. S'il est débranché puis rebranché, il
+// repart sans redémarrer la station.
+bool ecranPret() {
+  if (!moduleRepond(SCREEN_ADDRESS)) {
+    ecranPresent = false;
+  } else if (!ecranPresent) {
+    ecranPresent = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
+  }
+  return ecranPresent;
+}
+
+// Cherche les capteurs absents. Un capteur manquant n'arrête pas la station.
+void chercherCapteurs() {
+  if (!bmePresent) {
+    bmePresent = moduleRepond(BME280_ADDRESS) && bme.begin(BME280_ADDRESS);
+    Serial.println(bmePresent ? "[BME280] pret" : "[BME280] absent");
+  }
+  if (!ahtPresent) {
+    ahtPresent = moduleRepond(AHT21_ADDRESS) && aht.begin();
+    Serial.println(ahtPresent ? "[AHT21] pret" : "[AHT21] absent");
+  }
+  if (!ensPresent) {
+    ensPresent = moduleRepond(ENS160_ADDRESS) && ens160.begin() == NO_ERR;
+    if (ensPresent) ens160.setPWRMode(ENS160_STANDARD_MODE);
+    Serial.println(ensPresent ? "[ENS160] pret" : "[ENS160] absent");
+  }
 }
 
 void afficher_warmup() {
@@ -123,6 +170,7 @@ void afficher_warmup() {
   while (true) {
     unsigned long elapsed = millis() - debut;
     if (elapsed >= WARMUP_DURATION_MS) break;
+    if (!ecranPret()) { delay(500); continue; }
 
     uint8_t progression = (uint8_t)((elapsed * 100UL) / WARMUP_DURATION_MS);
     uint8_t barre_px    = progression;  // 0-100 pixels
@@ -155,31 +203,95 @@ void afficher_warmup() {
 // LECTURE DES CAPTEURS
 // ═════════════════════════════════════════════════════════════════
 
+// Écrit de façon à refuser aussi NAN : toute comparaison avec NAN est fausse
+bool entre(float valeur, float mini, float maxi) {
+  return valeur >= mini && valeur <= maxi;
+}
+
+// Si une seule valeur du capteur est impossible, on les refuse toutes :
+// elles viennent de la même puce.
 void lire_bme280() {
-  bme_temp     = bme.readTemperature();
-  bme_hum      = bme.readHumidity();
-  bme_pression = bme.readPressure() / 100.0f;
+  bme_temp = bme_hum = bme_pression = NAN;
+  if (!bmePresent) return;
+
+  if (!moduleRepond(BME280_ADDRESS)) {
+    bmePresent = false;
+    Serial.println("[BME280] ne repond plus");
+    return;
+  }
+
+  float t = bme.readTemperature();
+  float h = bme.readHumidity();
+  float p = bme.readPressure() / 100.0f;
+
+  if (!entre(t, TEMP_MIN, TEMP_MAX) || !entre(h, HUM_MIN, HUM_MAX) || !entre(p, PRES_MIN, PRES_MAX)) {
+    if (bmeInvalides == 0) Serial.printf("[BME280] mesure refusee : %.1f C, %.1f %%, %.1f hPa\n", t, h, p);
+    if (++bmeInvalides >= INVALIDES_MAX) {
+      bmePresent   = false;  // sera réinitialisé à la prochaine recherche
+      bmeInvalides = 0;
+    }
+    return;
+  }
+
+  bmeInvalides = 0;
+  bme_temp     = t;
+  bme_hum      = h;
+  bme_pression = p;
 }
 
 void lire_aht21() {
+  aht_temp = aht_hum = NAN;
+  if (!ahtPresent) return;
+
+  // Vérifier avant de lire : si le capteur est débranché, la bibliothèque
+  // Adafruit peut attendre sa réponse sans fin.
+  if (!moduleRepond(AHT21_ADDRESS)) {
+    ahtPresent = false;
+    Serial.println("[AHT21] ne repond plus");
+    return;
+  }
+
   sensors_event_t hum_event, temp_event;
-  aht.getEvent(&hum_event, &temp_event);
-  aht_temp = temp_event.temperature;
-  aht_hum  = hum_event.relative_humidity;
+  if (!aht.getEvent(&hum_event, &temp_event)) return;
+  float t = temp_event.temperature;
+  float h = hum_event.relative_humidity;
+
+  if (!entre(t, TEMP_MIN, TEMP_MAX) || !entre(h, HUM_MIN, HUM_MAX)) {
+    if (ahtInvalides == 0) Serial.printf("[AHT21] mesure refusee : %.1f C, %.1f %%\n", t, h);
+    if (++ahtInvalides >= INVALIDES_MAX) {
+      ahtPresent   = false;
+      ahtInvalides = 0;
+    }
+    return;
+  }
+
+  ahtInvalides = 0;
+  aht_temp     = t;
+  aht_hum      = h;
 }
 
 void lire_ens160() {
-  ens160.setTempAndHum(bme_temp, bme_hum);
+  ens_pret = false;
+  if (!ensPresent) return;
+
+  if (!moduleRepond(ENS160_ADDRESS)) {
+    ensPresent = false;
+    ens_statut = 3;
+    Serial.println("[ENS160] ne repond plus");
+    return;
+  }
+
+  // Compensation par le BME280, sinon par l'AHT21 corrigé
+  if (!isnan(bme_temp))      ens160.setTempAndHum(bme_temp, bme_hum);
+  else if (!isnan(aht_temp)) ens160.setTempAndHum(aht_temp - AHT21_TEMP_OFFSET, aht_hum);
 
   ens_statut = ens160.getENS160Status();
-  if (ens_statut == 0) {
-    ens_pret = true;
-    ens_eco2 = ens160.getECO2();
-    ens_tvoc = ens160.getTVOC();
-    ens_aqi  = ens160.getAQI();
-  } else {
-    ens_pret = false;
-  }
+  if (ens_statut != 0) return;
+
+  ens_eco2 = ens160.getECO2();
+  ens_tvoc = ens160.getTVOC();
+  ens_aqi  = ens160.getAQI();
+  ens_pret = ens_aqi >= 1 && ens_aqi <= 5 && ens_eco2 >= ECO2_MIN;
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -206,17 +318,31 @@ float kalmanUpdate(KalmanFilter &kf, float mesure) {
   return kf.x;
 }
 
+// Moyenne des valeurs valides : les deux, une seule, ou NAN si aucune
+float moyenneValide(float a, float b) {
+  if (isnan(a)) return b;
+  if (isnan(b)) return a;
+  return (a + b) / 2.0f;
+}
+
 void fusionCapteurs(float tempBME, float humisBME, float tempAHT, float humiAHT) {
-  float tempAHTCorr = tempAHT - AHT21_TEMP_OFFSET;
-  float tempMoyenne = (tempBME + tempAHTCorr) / 2.0f;
-  float humiMoyenne = (humisBME + humiAHT) / 2.0f;
-  fusionTemp = kalmanUpdate(kTemp, tempMoyenne);
-  fusionHumi = kalmanUpdate(kHumi, humiMoyenne);
+  float temp = moyenneValide(tempBME, tempAHT - AHT21_TEMP_OFFSET);
+  float humi = moyenneValide(humisBME, humiAHT);
+
+  // Sans capteur valide, on n'envoie pas une ancienne valeur du filtre
+  fusionTemp = isnan(temp) ? NAN : kalmanUpdate(kTemp, temp);
+  fusionHumi = isnan(humi) ? NAN : kalmanUpdate(kHumi, humi);
 }
 
 // ═════════════════════════════════════════════════════════════════
 // AFFICHAGE OLED — 3 PAGES DÉFILANTES
 // ═════════════════════════════════════════════════════════════════
+
+void afficher_valeur(float valeur, uint8_t decimales, const char* unite) {
+  if (isnan(valeur)) display.print("--");
+  else               display.print(valeur, decimales);
+  display.print(unite);
+}
 
 void afficher_page_bme280() {
   display.clearDisplay();
@@ -224,9 +350,9 @@ void afficher_page_bme280() {
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(35, 0);  display.println("[ BME280 ]");
   display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
-  display.setCursor(0, 15);  display.print("Temp : "); display.print(bme_temp, 1);     display.println(" C");
-  display.setCursor(0, 30);  display.print("Hum  : "); display.print(bme_hum, 1);      display.println(" %");
-  display.setCursor(0, 45);  display.print("Pres : "); display.print(bme_pression, 1); display.println(" hPa");
+  display.setCursor(0, 15);  display.print("Temp : "); afficher_valeur(bme_temp, 1, " C");
+  display.setCursor(0, 30);  display.print("Hum  : "); afficher_valeur(bme_hum, 1, " %");
+  display.setCursor(0, 45);  display.print("Pres : "); afficher_valeur(bme_pression, 1, " hPa");
   display.setCursor(110, 56); display.println("1/3");
   display.display();
 }
@@ -237,11 +363,11 @@ void afficher_page_aht21() {
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(35, 0);  display.println("[ AHT21 ]");
   display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
-  display.setCursor(0, 15);  display.print("Temp : "); display.print(aht_temp, 1); display.println(" C");
-  display.setCursor(0, 30);  display.print("Hum  : "); display.print(aht_hum, 1);  display.println(" %");
+  display.setCursor(0, 15);  display.print("Temp : "); afficher_valeur(aht_temp, 1, " C");
+  display.setCursor(0, 30);  display.print("Hum  : "); afficher_valeur(aht_hum, 1, " %");
   display.setCursor(0, 48);
-  display.print("dT:"); display.print(aht_temp - bme_temp, 2);
-  display.print("C  dH:"); display.print(aht_hum - bme_hum, 1); display.println("%");
+  display.print("dT:"); afficher_valeur(aht_temp - bme_temp, 2, "C  ");
+  display.print("dH:"); afficher_valeur(aht_hum - bme_hum, 1, "%");
   display.setCursor(110, 56); display.println("2/3");
   display.display();
 }
@@ -264,6 +390,10 @@ void afficher_page_ens160() {
       case 4: display.println(" Pauvre");    break;
       case 5: display.println(" Mauvais");   break;
     }
+  } else if (!ensPresent) {
+    display.setCursor(10, 30); display.println("Capteur absent");
+  } else if (ens_statut == 0) {
+    display.setCursor(10, 30); display.println("Mesure refusee");
   } else {
     display.setCursor(10, 25); display.println("Calibration");
     display.setCursor(20, 40); display.println("en cours...");
@@ -274,6 +404,8 @@ void afficher_page_ens160() {
 }
 
 void gerer_pages_oled() {
+  if (!ecranPret()) return;
+
   unsigned long maintenant = millis();
   if (maintenant - derniere_page >= PAGE_INTERVALLE) {
     derniere_page = maintenant;
@@ -379,6 +511,11 @@ String ligneInflux(const Mesure &m) {
   l += ",code_echec="    + String(m.codeEchec);
   if (m.wifiConnecte) l += ",wifi_rssi=" + String(m.rssi);
 
+  // 1 = mesure valide, 0 = capteur absent, en panne ou en préchauffage
+  l += ",bme_ok=" + String(isnan(m.tempBme) ? 0 : 1);
+  l += ",aht_ok=" + String(isnan(m.tempAht) ? 0 : 1);
+  l += ",ens_ok=" + String(m.ensPret ? 1 : 0);
+
   ajouterChamp(l, "temperature", m.temp);
   ajouterChamp(l, "humidite",    m.hum);
   ajouterChamp(l, "pression",    m.pression);
@@ -409,7 +546,7 @@ void envoyerFile() {
 
   uint16_t n = min((int)fileNb, TAILLE_LOT);
   String lot;
-  lot.reserve(n * 320);
+  lot.reserve(n * 360);
   for (uint16_t i = 0; i < n; i++) {
     lot += ligneInflux(fileMesures[(fileDebut + i) % TAILLE_FILE]) + "\n";
   }
@@ -457,14 +594,12 @@ void setup() {
   secureClient.setCACert(ISRG_ROOT_X1);
   secureClient.setHandshakeTimeout(TLS_TIMEOUT_S);
 
-  if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) while (1);
-  display.clearDisplay();
-  display.display();
+  if (ecranPret()) {
+    display.clearDisplay();
+    display.display();
+  }
 
-  if (!bme.begin(BME280_ADDRESS))      erreur_fatale("BME280 introuvable");
-  if (!aht.begin())                    erreur_fatale("AHT21 introuvable");
-  if (ens160.begin() != NO_ERR)        erreur_fatale("ENS160 introuvable");
-  ens160.setPWRMode(ENS160_STANDARD_MODE);
+  chercherCapteurs();
 
   connectWiFi();
   Serial.println(WiFi.status() == WL_CONNECTED ? "[WiFi] connecte" : "[WiFi] echec, nouvel essai dans loop()");
@@ -477,8 +612,6 @@ void setup() {
   Serial.println(retry < 10 ? "[NTP] heure synchronisee" : "[NTP] echec");
 
   afficher_warmup();
-  display.clearDisplay();
-  display.display();
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -489,6 +622,11 @@ void loop() {
   unsigned long maintenant = millis();
 
   checkWiFi();
+
+  if (maintenant - derniereRecherche >= RECHERCHE_INTERVALLE) {
+    derniereRecherche = maintenant;
+    chercherCapteurs();
+  }
 
   if (maintenant - derniere_lecture >= LECTURE_INTERVALLE) {
     derniere_lecture = maintenant;
