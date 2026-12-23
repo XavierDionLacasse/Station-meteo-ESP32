@@ -1,6 +1,6 @@
 # Station Météo ESP32 — Monitoring Environnemental Connecté
 
-> Version 1.2 — Phase 3 complétée
+> Version 1.3 — Phase 3 complétée
 
 **In short:** Connected indoor weather station built around an ESP32. It reads
 temperature, humidity, pressure and air quality from three I2C sensors, shows
@@ -81,6 +81,7 @@ en temps réel via InfluxDB et Grafana.
 - Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol,
   valeurs filtrées et valeurs brutes de chaque capteur
 - File d'attente de 2 heures pour ne pas perdre de mesures pendant une coupure
+- Fonctionnement maintenu si un capteur est absent ou en panne
 - Certificat SSL validé — ISRG Root X1 (Let's Encrypt)
 - Dashboard Grafana Cloud : température, humidité, pression, eCO2, TVOC, AQI
 
@@ -180,6 +181,28 @@ retour du réseau, les mesures en attente sont envoyées par lots de 30.
 | Mesures prises pendant la coupure | 32 |
 | Mesures reçues après le retour du WiFi | 32 |
 | Plus grand écart entre deux mesures | 11 s |
+
+### 4. Un capteur en panne qui faussait ou arrêtait la station
+
+**Problème :** après un recâblage, plus aucun des quatre modules I2C ne
+répondait. Le BME280 avait été branché à l'envers et bloquait le bus partagé.
+Un second BME280 a ensuite envoyé 181 °C et -136 hPa, probablement à cause d'un
+mauvais contact, et la station a transmis ces valeurs sans les vérifier.
+
+**Diagnostic :** quatre pannes simultanées étant peu probables, la cause devait
+être commune. Un programme de test I2C et le retrait du BME280 l'ont confirmé :
+les trois autres modules ont aussitôt répondu.
+
+**Solution :**
+
+- Un capteur absent n'arrête plus la station, qui le cherche toutes les 60 s.
+- Une mesure physiquement impossible est refusée au lieu d'être envoyée.
+- Si un seul capteur de température est valide, il est utilisé seul.
+
+**Vérification :** testée sans BME280 le 23 décembre 2026, la station a continué à
+envoyer les mesures de l'AHT21 et de l'ENS160, sans aucune pression. Appliquées
+aux 34 018 mesures exportées de l'essai de décembre, les limites choisies n'en
+auraient refusé aucune.
 
 ## Structure du dépôt
 

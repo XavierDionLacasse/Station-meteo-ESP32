@@ -34,7 +34,14 @@
   `humidite_bme`, `humidite_aht`
 - Fields de diagnostic : `uptime` (s), `wifi_connecte` (0 ou 1), `wifi_rssi` (dBm),
   `echecs_envoi` (nombre depuis le démarrage), `code_echec` (dernier échec)
+- Fields d'état : `bme_ok`, `aht_ok`, `ens_ok` (1 = mesure valide, 0 = absent,
+  en panne ou en préchauffage)
 - File d'attente de 720 mesures (2 h) pendant les coupures de réseau
+
+### Tolérance aux pannes
+
+- Capteur absent : la station continue et le cherche toutes les 60 s
+- Mesure impossible : refusée, affichée `--` à l'écran
 
 ### Diagnostic série (115200 bauds)
 
@@ -65,7 +72,7 @@ phase3/
 
 ## Décisions techniques
 
-Voir [DECISION.md](../DECISION.md) — sections 9 à 12.
+Voir [DECISION.md](../DECISION.md) — sections 9 à 13.
 
 ## Prochaine étape
 

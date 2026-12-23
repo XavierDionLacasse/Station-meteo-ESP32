@@ -1,6 +1,6 @@
 # Décisions techniques — Station Météo ESP32
 
-> Version 1.6 — Phase 3 complétée, résistance aux coupures de réseau
+> Version 1.7 — Phase 3 complétée, tolérance aux capteurs en panne
 
 Ce document retrace toutes les options évaluées et les décisions
 prises pour le choix des capteurs et l'architecture du projet.
@@ -307,3 +307,48 @@ heure et le même tag.
 
 En Phase 4, le Deep Sleep efface la RAM principale : la file devra être
 déplacée en mémoire RTC, plus petite, ou en flash.
+
+---
+
+## 13. Tolérance aux capteurs en panne — Phase 3
+
+### Décision
+
+| Option | Avantage | Inconvénient | Décision |
+|--------|----------|--------------|----------|
+| Arrêter la station | Panne évidente | Un seul capteur prive de tous les autres | ❌ Abandonné |
+| Continuer et tout envoyer | Simple | Des valeurs fausses entrent dans la base | ❌ Abandonné |
+| Continuer et refuser les mesures impossibles | Données fiables, service maintenu | Limites à choisir | ✅ Choisi |
+
+### Limites de validation (station intérieure)
+
+| Mesure | Minimum | Maximum |
+|--------|---------|---------|
+| Température | 5 °C | 50 °C |
+| Humidité | 5 % | 99 % |
+| Pression | 870 hPa | 1085 hPa |
+| eCO2 | 400 ppm | — |
+| AQI | 1 | 5 |
+
+Si une seule valeur d'un capteur est hors limites, toutes ses valeurs sont
+refusées, car elles viennent de la même puce. Après 30 lectures refusées de
+suite, le capteur est réinitialisé.
+
+### Fonctionnement dégradé
+
+| Situation | Comportement |
+|-----------|--------------|
+| BME280 absent | Température et humidité par l'AHT21 seul, pression non envoyée |
+| AHT21 absent | Température et humidité par le BME280 seul |
+| Les deux absents | Température et humidité non envoyées |
+| ENS160 absent | eCO2, TVOC et AQI non envoyés |
+| Écran absent | Aucun effet sur les mesures |
+
+Les champs `bme_ok`, `aht_ok` et `ens_ok` indiquent quels capteurs sont valides.
+
+### Limites connues
+
+- Une valeur fausse mais plausible n'est pas détectée.
+- Un capteur qui bloque le bus I2C rend encore tous les modules muets.
+- Si l'AHT21 cesse de répondre en pleine lecture, sa bibliothèque peut attendre
+  sans fin. Le code vérifie sa présence juste avant, ce qui rend le cas rare.
