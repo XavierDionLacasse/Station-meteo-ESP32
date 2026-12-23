@@ -32,6 +32,9 @@
 - Fields : `temperature`, `humidite`, `pression`, `eco2`, `tvoc`, `aqi`
 - Fields bruts : `temperature_bme`, `temperature_aht` (sans correction),
   `humidite_bme`, `humidite_aht`
+- Fields de diagnostic : `uptime` (s), `wifi_connecte` (0 ou 1), `wifi_rssi` (dBm),
+  `echecs_envoi` (nombre depuis le démarrage), `code_echec` (dernier échec)
+- File d'attente de 720 mesures (2 h) pendant les coupures de réseau
 
 ### Diagnostic série (115200 bauds)
 
@@ -62,7 +65,7 @@ phase3/
 
 ## Décisions techniques
 
-Voir [DECISION.md](../DECISION.md) — sections 9, 10, 11.
+Voir [DECISION.md](../DECISION.md) — sections 9 à 12.
 
 ## Prochaine étape
 

@@ -1,6 +1,6 @@
 # Décisions techniques — Station Météo ESP32
 
-> Version 1.5 — Phase 3 complétée, filtre corrigé et mieux décrit
+> Version 1.6 — Phase 3 complétée, résistance aux coupures de réseau
 
 Ce document retrace toutes les options évaluées et les décisions
 prises pour le choix des capteurs et l'architecture du projet.
@@ -268,3 +268,42 @@ template dans le dépôt.
 
 Pratique standard dans l'industrie pour éviter l'exposition de
 credentials sensibles dans un dépôt public.
+
+---
+
+## 12. Résistance aux coupures de réseau — Phase 3
+
+### Décision
+
+| Option | Avantage | Inconvénient | Décision |
+|--------|----------|--------------|----------|
+| Envoi direct, sans mémoire | Simple | Mesure perdue si l'envoi échoue | ❌ Abandonné |
+| File d'attente en RAM | Rapide, aucune usure | Perdue si la station redémarre | ✅ Choisi |
+| File d'attente en mémoire flash | Survit à un redémarrage | Usure à l'écriture, plus complexe | ❌ Écarté |
+
+### Justification
+
+Pendant les coupures observées, la station ne redémarrait pas : la RAM suffit.
+Avec la file, les variables globales occupent 26 % de la RAM, contre 15 % avant.
+
+### Paramètres retenus
+
+| Paramètre | Valeur | Justification |
+|-----------|--------|---------------|
+| Taille de la file | 720 mesures (2 h) | Bien plus que la plus longue coupure observée (10 min) |
+| Taille d'un lot | 30 mesures | Rattrapage rapide sans requête trop volumineuse |
+| Attente après un échec | 30 s | Un essai peut bloquer le code, donc on les espace |
+| Délai de négociation TLS | 10 s | 120 s par défaut, ce qui bloquerait les mesures |
+
+L'heure est enregistrée au moment de la mesure, pas à l'envoi. Un lot envoyé
+deux fois ne crée pas de doublon : InfluxDB remplace un point qui a la même
+heure et le même tag.
+
+### Limites connues
+
+- Au-delà de 2 heures, les mesures les plus anciennes sont remplacées.
+- Un redémarrage pendant une coupure vide la file.
+- Sans heure NTP depuis le démarrage, seule la dernière mesure est gardée.
+
+En Phase 4, le Deep Sleep efface la RAM principale : la file devra être
+déplacée en mémoire RTC, plus petite, ou en flash.

@@ -1,6 +1,6 @@
 # Station Météo ESP32 — Monitoring Environnemental Connecté
 
-> Version 1.1 — Phase 3 complétée
+> Version 1.2 — Phase 3 complétée
 
 **In short:** Connected indoor weather station built around an ESP32. It reads
 temperature, humidity, pressure and air quality from three I2C sensors, shows
@@ -16,7 +16,12 @@ avec affichage OLED local, transmission WiFi et dashboard cloud
 en temps réel via InfluxDB et Grafana.
 
 <!-- IMAGE À AJOUTER : images/montage.jpg (photo du montage) -->
-<!-- IMAGE À AJOUTER : images/dashboard.png (tableau de bord Grafana, 18 au 22 décembre) -->
+
+![Tableau de bord Grafana : dernières valeurs de température, humidité, pression, eCO2, AQI et TVOC](images/dashboard_valeurs.png)
+
+![Température, humidité et pression du 18 au 22 décembre 2026](images/dashboard_climat.png)
+
+*Tableau de bord Grafana — essai du 18 au 22 décembre 2026*
 
 ## Objectifs
 
@@ -34,7 +39,9 @@ en temps réel via InfluxDB et Grafana.
 | AHT21 (même module) | Température, humidité (redondance) | I2C — 0x38 |
 | OLED 0.96" SSD1306 | Affichage local | I2C — 0x3C |
 
-<!-- IMAGE À AJOUTER : images/schema_cablage.png (export Cirkit Designer) -->
+![Schéma de câblage : BME280, ENS160 + AHT21 et OLED reliés en I2C à l'ESP32](images/stationmeteo.png)
+
+*Bleu foncé : 3,3 V — violet : GND — bleu : SCL (GPIO22) — jaune : SDA (GPIO21)*
 
 ## Phases du projet
 
@@ -73,6 +80,7 @@ en temps réel via InfluxDB et Grafana.
 - Correction de biais AHT21 : offset empirique de 2.0°C
 - Envoi InfluxDB Cloud toutes les 10 secondes via HTTP line protocol,
   valeurs filtrées et valeurs brutes de chaque capteur
+- File d'attente de 2 heures pour ne pas perdre de mesures pendant une coupure
 - Certificat SSL validé — ISRG Root X1 (Let's Encrypt)
 - Dashboard Grafana Cloud : température, humidité, pression, eCO2, TVOC, AQI
 
@@ -114,6 +122,8 @@ deux minutes, et l'eCO2 de 496 à 1 353 ppm en même temps. La source n'a pas é
 identifiée. Sur tout l'essai, les deux signaux sont fortement corrélés
 (r ≈ 0,90).
 
+![eCO2, AQI et TVOC du 18 au 22 décembre 2026](images/dashboard_air.png)
+
 L'ENS160 ne mesure pas le CO2 : il l'estime à partir des gaz qu'il détecte. Un
 eCO2 élevé ne prouve donc pas à lui seul qu'une pièce est occupée ou mal
 aérée. Pour mesurer le CO2 lui-même, il faudrait un capteur dédié.
@@ -137,7 +147,10 @@ que 67 % de la vraie température.
 | Avant, 13 h 07 | 14,22 °C | 19,53 °C | 20,58 °C | 20,97 °C |
 | Après, 13 h 13 | 21,19 °C | 21,23 °C | 21,23 °C | 21,24 °C |
 
-<!-- IMAGE À AJOUTER : images/kalman_avant_apres.png (Grafana, 12 h 58 à 13 h 20) -->
+![Température envoyée lors des trois démarrages du 22 décembre 2026](images/kalman_avant_apres.png)
+
+*Chaque point est une mesure reçue. Les deux creux viennent de l'ancien code.
+Entre les points, Grafana relie simplement les valeurs : la station démarrait.*
 
 ### 2. Certificat SSL refusé
 
@@ -149,6 +162,25 @@ avait été supposé.
 ISRG Root X1 (Let's Encrypt), maintenant intégré au firmware. L'ESP32 vérifie
 ainsi l'identité du serveur avant de lui envoyer le jeton d'accès.
 
+### 3. Mesures perdues pendant les coupures de réseau
+
+**Problème :** les données contenaient des trous, dont un de 10 minutes le
+23 décembre. La station continuait de fonctionner, mais une mesure dont l'envoi
+échouait était perdue. L'un des trous coïncide avec une panne du réseau
+domestique ; la cause des autres n'est pas confirmée.
+
+**Solution :** chaque mesure est horodatée et placée dans une file d'attente de
+720 mesures (2 heures). Elle n'en sort qu'une fois sa réception confirmée. Au
+retour du réseau, les mesures en attente sont envoyées par lots de 30.
+
+**Test :** WiFi coupé volontairement pendant 5 minutes, le 23 décembre 2026.
+
+| Mesure | Résultat |
+|--------|----------|
+| Mesures prises pendant la coupure | 32 |
+| Mesures reçues après le retour du WiFi | 32 |
+| Plus grand écart entre deux mesures | 11 s |
+
 ## Structure du dépôt
 
 ```
@@ -156,6 +188,7 @@ Station-meteo-ESP32/
 ├── README.md
 ├── DECISION.md
 ├── .gitignore
+├── images/
 ├── phase1/
 │   ├── README.md
 │   ├── Blink/
